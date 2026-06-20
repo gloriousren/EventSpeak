@@ -1,0 +1,206 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Http\Request;
+use App\Models\Event; // Pastikan nama Model sesuai
+use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
+
+class ScheduleController extends Controller
+{
+    public function index(Request $request)
+    {
+        // Ambil bulan & tahun dari request, default ke bulan sekarang
+        $month = $request->get('month', date('m'));
+        $year = $request->get('year', date('Y'));
+        $user = session('user_id') 
+        ? DB::table('user')->where('id_user', session('user_id'))->first() 
+        : null;
+
+        // Ambil semua event pada bulan tersebut
+        $events = Event::whereMonth('tanggal', $month)
+                       ->whereYear('tanggal', $year)
+                       ->get();
+
+        // Kirim data ke view
+        return view('Pengguna.schedule', compact('events', 'month', 'year', 'user'));
+    }
+    public function schedule()
+    {
+        $userId = session('user_id');
+        $month = date('m');
+        $year = date('Y');
+
+        $user = $userId
+            ? DB::table('user')->where('id_user', $userId)->first()
+            : null;
+
+        $isPenyelenggara = $userId
+            ? DB::table('penyelenggara')->where('id_user', $userId)->exists()
+            : false;
+
+        $isPembicara = ($userId && $user)
+            ? DB::table('pembicara')
+                ->where('email_pembicara', $user->email_user)
+                ->exists()
+            : false;
+
+        $events = Event::whereMonth('tanggal', $month)
+                       ->whereYear('tanggal', $year)
+                       ->get();
+
+        /*
+        |--------------------------------------------------------------------------
+        | NOTIFIKASI
+        |--------------------------------------------------------------------------
+        */
+        $notifikasi = [];
+
+        if ($userId && $user) {
+
+            // Peserta
+            $eventDiikuti = DB::table('peserta')
+                ->join('event', 'peserta.id_event', '=', 'event.id_event')
+                ->where('peserta.id_user', $userId)
+                ->select(
+                    'event.nama_event',
+                    'peserta.created_at'
+                )
+                ->orderBy('peserta.created_at', 'desc')
+                ->get();
+
+            foreach ($eventDiikuti as $e) {
+                $notifikasi[] = [
+                    'icon'  => 'check_circle',
+                    'color' => 'text-teal-500',
+                    'pesan' => 'Kamu berhasil mendaftar event <b>' . $e->nama_event . '</b>',
+                    'waktu' => $e->created_at,
+                ];
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | NOTIFIKASI PEMBICARA
+            |--------------------------------------------------------------------------
+            */
+            if ($isPembicara) {
+
+                $dataPembicara = DB::table('pembicara')
+                    ->where('email_pembicara', $user->email_user)
+                    ->first();
+
+                if ($dataPembicara) {
+
+                    $notifikasi[] = [
+                        'icon'  => 'mic',
+                        'color' => 'text-blue-500',
+                        'pesan' => 'Kamu telah terdaftar sebagai <b>Pembicara</b>',
+                        'waktu' => $dataPembicara->created_at ?? null,
+                    ];
+
+                    $lamaranPembicara = DB::table('lamaran_pembicara')
+                        ->join('event', 'lamaran_pembicara.id_event', '=', 'event.id_event')
+                        ->where('lamaran_pembicara.id_pembicara', $dataPembicara->id_pembicara)
+                        ->whereIn('lamaran_pembicara.status', ['diterima', 'ditolak'])
+                        ->select(
+                            'lamaran_pembicara.status',
+                            'lamaran_pembicara.updated_at',
+                            'event.nama_event'
+                        )
+                        ->orderBy('lamaran_pembicara.updated_at', 'desc')
+                        ->get();
+
+                    foreach ($lamaranPembicara as $l) {
+                        $notifikasi[] = [
+                            'icon'  => $l->status == 'diterima' ? 'thumb_up' : 'thumb_down',
+                            'color' => $l->status == 'diterima' ? 'text-green-500' : 'text-red-500',
+                            'pesan' => 'Lamaran kamu di event <b>' . $l->nama_event . '</b> telah <b>' . $l->status . '</b>',
+                            'waktu' => $l->updated_at,
+                        ];
+                    }
+                }
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | NOTIFIKASI PENYELENGGARA
+            |--------------------------------------------------------------------------
+            */
+            if ($isPenyelenggara) {
+
+                $dataPenyelenggara = DB::table('penyelenggara')
+                    ->where('id_user', $userId)
+                    ->first();
+
+                if ($dataPenyelenggara) {
+
+                    $notifikasi[] = [
+                        'icon'  => 'business',
+                        'color' => 'text-purple-500',
+                        'pesan' => 'Kamu telah terdaftar sebagai <b>Penyelenggara</b>',
+                        'waktu' => $dataPenyelenggara->created_at ?? null,
+                    ];
+
+                    $eventIds = DB::table('event')
+                        ->where('id_penyelenggara', $dataPenyelenggara->id_penyelenggara)
+                        ->pluck('id_event');
+
+                    // Total peserta
+                    $pesertaPerEvent = DB::table('peserta')
+                        ->join('event', 'peserta.id_event', '=', 'event.id_event')
+                        ->whereIn('peserta.id_event', $eventIds)
+                        ->selectRaw('event.nama_event, COUNT(peserta.id_peserta) as total, MAX(peserta.created_at) as waktu')
+                        ->groupBy('event.id_event', 'event.nama_event')
+                        ->get();
+
+                    foreach ($pesertaPerEvent as $p) {
+                        $notifikasi[] = [
+                            'icon'  => 'groups',
+                            'color' => 'text-teal-500',
+                            'pesan' => '<b>' . $p->total . ' peserta</b> telah mendaftar di event <b>' . $p->nama_event . '</b>',
+                            'waktu' => $p->waktu,
+                        ];
+                    }
+
+                    // Lamaran pembicara masuk
+                    $lamaranMasuk = DB::table('lamaran_pembicara')
+                        ->join('event', 'lamaran_pembicara.id_event', '=', 'event.id_event')
+                        ->whereIn('lamaran_pembicara.id_event', $eventIds)
+                        ->where('lamaran_pembicara.status', 'pending')
+                        ->selectRaw('event.nama_event, COUNT(lamaran_pembicara.id_lamaran) as total, MAX(lamaran_pembicara.created_at) as waktu')
+                        ->groupBy('event.id_event', 'event.nama_event')
+                        ->get();
+
+                    foreach ($lamaranMasuk as $lm) {
+                        $notifikasi[] = [
+                            'icon'  => 'person_add',
+                            'color' => 'text-orange-500',
+                            'pesan' => '<b>' . $lm->total . ' pembicara</b> melamar di event <b>' . $lm->nama_event . '</b>',
+                            'waktu' => $lm->waktu,
+                        ];
+                    }
+                }
+            }
+        }
+
+        usort(
+            $notifikasi,
+            fn($a, $b) =>
+            strtotime($b['waktu'] ?? '1970-01-01')
+                - strtotime($a['waktu'] ?? '1970-01-01')
+        );
+
+        
+
+        return view('Pengguna.schedule', compact(
+            'user',
+            'isPenyelenggara',
+            'isPembicara',
+            'notifikasi',
+            'year',
+            'month',
+            'events'
+        ));
+    }
+}
